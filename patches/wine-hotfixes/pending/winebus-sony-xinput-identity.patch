@@ -1,0 +1,33 @@
+diff --git a/dlls/winebus.sys/bus_sdl.c b/dlls/winebus.sys/bus_sdl.c
+index f7c02d9d263..790082c80ef 100644
+--- a/dlls/winebus.sys/bus_sdl.c
++++ b/dlls/winebus.sys/bus_sdl.c
+@@ -1224,12 +1224,16 @@ static void sdl_add_device(unsigned int index)
+ 
+     if (controller)
+     {
++        BOOL is_switch_pro = desc.vid == 0x057e && desc.pid == 0x2009;
++        BOOL is_sony = is_dualsense_gamepad(desc.vid, desc.pid) || is_dualshock4_gamepad(desc.vid, desc.pid);
+         desc.is_gamepad = TRUE;
+-        /* These are translated reports, not the Nintendo HID protocol. Keep the
++        /* These are translated reports, not the Nintendo/Sony HID protocol. Keep the
+          * physical IDs for backend selection, but advertise an XInput identity. */
+-        desc.use_xbox_identity = !steam_input_enabled && desc.vid == 0x057e && desc.pid == 0x2009;
+-        if (desc.use_xbox_identity)
++        desc.use_xbox_identity = !steam_input_enabled && (is_switch_pro || is_sony);
++        if (desc.use_xbox_identity && is_switch_pro)
+             TRACE("exposing mapped Switch Pro controller %04x:%04x as Xbox 360.\n", desc.vid, desc.pid);
++        else if (desc.use_xbox_identity && is_sony)
++            TRACE("exposing mapped Sony controller %04x:%04x as Xbox 360.\n", desc.vid, desc.pid);
+         axis_count = 6;
+     }
+     else
+@@ -1256,7 +1260,7 @@ static void sdl_add_device(unsigned int index)
+         impl->sdl_controller = controller;
+         impl->id = id;
+         impl->axis_offset = axis_offset;
+-        if (controller && use_sony_layout(desc.vid, desc.pid))
++        if (controller && !desc.use_xbox_identity && use_sony_layout(desc.vid, desc.pid))
+         {
+             impl->sony_button_count = is_dualsense_gamepad(desc.vid, desc.pid) ? 15 : 14;
+             TRACE("using the native Sony report layout for %04x:%04x.\n", desc.vid, desc.pid);
