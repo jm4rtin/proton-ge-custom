@@ -1,0 +1,86 @@
+diff --git a/dlls/winebus.sys/bus_sdl.c b/dlls/winebus.sys/bus_sdl.c
+index 89f32043474..f7c02d9d263 100644
+--- a/dlls/winebus.sys/bus_sdl.c
++++ b/dlls/winebus.sys/bus_sdl.c
+@@ -24,6 +24,7 @@
+ 
+ #include "config.h"
+ 
++#include <dirent.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <stdarg.h>
+@@ -1042,6 +1043,40 @@ BOOL is_sdl_ignored_device(WORD vid, WORD pid)
+     return FALSE;
+ }
+ 
++/* Check the permissions on the hidraw device for the given VID/PID. */
++static BOOL can_open_hidraw(WORD vid, WORD pid)
++{
++    unsigned int bus, v, p;
++    char path[300], line[256];
++    struct dirent *entry;
++    BOOL ret = FALSE;
++    FILE *file;
++    DIR *dir;
++    int fd;
++
++    if (!(dir = opendir("/sys/class/hidraw"))) return FALSE;
++    while (!ret && (entry = readdir(dir)))
++    {
++        snprintf(path, sizeof(path), "/sys/class/hidraw/%s/device/uevent", entry->d_name);
++        if (!(file = fopen(path, "r"))) continue;
++        while (fgets(line, sizeof(line), file))
++        {
++            if (sscanf(line, "HID_ID=%x:%x:%x", &bus, &v, &p) != 3 || v != vid || p != pid) continue;
++            snprintf(path, sizeof(path), "/dev/%s", entry->d_name);
++            if ((fd = open(path, O_RDWR)) >= 0)
++            {
++                close(fd);
++                ret = TRUE;
++            }
++            if (!ret) fprintf(stderr, "Check the permissions on %s (open: %s): add a udev rule to allow hidraw access or use PROTON_DISABLE_HIDRAW / PROTON_PREFER_SDL to silence this warning. Will fallback to SDL for this controller.\n", path, strerror(errno));
++            break;
++        }
++        fclose(file);
++    }
++    closedir(dir);
++    return ret;
++}
++
+ /* Sony pads are left to hidraw, unless hidraw won't take them. */
+ static BOOL is_sony_hidraw_disabled(WORD vid, WORD pid)
+ {
+@@ -1049,10 +1084,13 @@ static BOOL is_sony_hidraw_disabled(WORD vid, WORD pid)
+     char needle[16];
+ 
+     if (options->disable_hidraw) return TRUE;
+-    if (!env) return FALSE;
+-    if (!strcmp(env, "1")) return TRUE;
+-    sprintf(needle, "0x%04x/0x%04x", vid, pid);
+-    return strcasestr(env, needle) != NULL;
++    if (env)
++    {
++        if (!strcmp(env, "1")) return TRUE;
++        sprintf(needle, "0x%04x/0x%04x", vid, pid);
++        if (strcasestr(env, needle)) return TRUE;
++    }
++    return !can_open_hidraw(vid, pid);
+ }
+ 
+ static BOOL is_emulating_steaminput(void)
+diff --git a/dlls/winebus.sys/main.c b/dlls/winebus.sys/main.c
+index 946120a6102..9f96dc544bc 100644
+--- a/dlls/winebus.sys/main.c
++++ b/dlls/winebus.sys/main.c
+@@ -2078,9 +2078,7 @@ static DWORD CALLBACK bus_main_thread(void *args)
+             else /* desc.is_hidraw == FALSE */
+             {
+                 RtlEnterCriticalSection(&device_list_cs);
+-                /* hidraw takes DualSense pads, unless it is disabled for them */
+-                if (hidraw_enabled && is_dualsense_gamepad(desc.vid, desc.pid)) device = NULL;
+-                else if (hidraw_enabled && bus_find_device_from_vid_pid(TRUE, &event->device_created.desc, &usages)) device = NULL;
++                if (hidraw_enabled && bus_find_device_from_vid_pid(TRUE, &event->device_created.desc, &usages)) device = NULL;
+                 else device = bus_create_hid_device(&event->device_created.desc, event->device);
+                 RtlLeaveCriticalSection(&device_list_cs);
+             }
